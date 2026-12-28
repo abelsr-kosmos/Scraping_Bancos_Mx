@@ -183,6 +183,14 @@ def _calibrar_columnas(words_in_line):
     return (r + d) / 2, (d + s) / 2
 
 
+# Cuadros que van después del último movimiento. Sin este corte sus importes pisaban el
+# monto o el saldo de la última fila, o entraban como movimientos ("31 DIC Aclaración ...").
+_RE_FIN_TABLA = re.compile(
+    r"^\s*(?:RESUMEN\s+OPERACIONES\s+TARJETA|MONTOS\s+EN\s+ACLARACI[OÓ]N)\b", re.IGNORECASE | re.MULTILINE)
+# Carátula de un producto: "(+) 73 Depósitos 301,748.00", "(+) Depósitos 640.00".
+_RE_CARATULA_PRODUCTO = re.compile(r"^\(\+\)\s+(?:\d+\s+)?DEP[OÓ]SITOS\b", re.IGNORECASE)
+
+
 def dist(a, b):
     """Distancia absoluta entre dos valores."""
     return abs(a - b)
@@ -304,6 +312,12 @@ def procesar_pdf(pdf_path):
             top_encabezado = next((t for t, ws in lineas_ordenadas
                                    if "FECHA CONCEPTO RETIROS" in " ".join(w['text'] for w in ws).upper()), None)
 
+            # Ya se leyó la tabla de la cuenta y esta hoja abre otro producto (Ahorro Fácil),
+            # con su propia tabla: solo se extrae la cuenta principal, la de la carátula.
+            if columnas_x1 and any(
+                    _RE_CARATULA_PRODUCTO.search(" ".join(w['text'] for w in ws)) for _, ws in lineas_ordenadas):
+                break
+
             for _, ws_enc in lineas_ordenadas:
                 cal = _calibrar_columnas(ws_enc)
                 if cal:
@@ -330,7 +344,8 @@ def procesar_pdf(pdf_path):
                     continue
 
                 # Revisar stop_phrases
-                if any(sp in line_text_upper for sp in stop_phrases):
+                if (any(sp in line_text_upper for sp in stop_phrases)
+                        or (columnas_x1 and _RE_FIN_TABLA.search(line_text))):
                     stop_reading = True
                     break
 
@@ -538,6 +553,10 @@ class TransactionsParser:
         Divide el texto completo en bloques que inician con una fecha.
         """
         matches = list(self.date_pattern.finditer(render))
+        fin = _RE_FIN_TABLA.search(render, matches[0].start()) if matches else None
+        if fin:
+            render = render[:fin.start()]
+            matches = [m for m in matches if m.start() < fin.start()]
         splits = []
 
         for i, match in enumerate(matches):

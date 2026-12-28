@@ -60,6 +60,9 @@ def parse_linea_movimiento(linea):
 # Máximo de líneas de continuación que se pegan a un movimiento (evita
 # arrastrar pies de página si no se pueden distinguir)
 MAX_LINEAS_CONTINUACION = 3
+# Encabezados de la tabla de la cuenta. Antes van los "Sobres" (apartados), cada uno con sus
+# propios movimientos; no son de la cuenta y la carátula no los suma.
+_RE_TABLA_CUENTA = re.compile(r'^\s*Total\s+(?:de\s+)?(?:Dep[oó]sitos|Retiros)\s+del\s+mes\b', re.IGNORECASE)
 PIE_PAGINA_RE = re.compile(r'(?i)^\s*(?:p[aá]gina\s+\d+|\d+\s*(?:de|/)\s*\d+\s*$)|\$\s*\d')
 
 
@@ -70,13 +73,19 @@ def _limpiar_texto(texto):
 def procesar_pdf(pdf_path):
     with abrir_pdf(pdf_path) as pdf:
         movimientos = []
+        en_cuenta = False
         for i, page in enumerate(pdf.pages):
             # Las líneas que no inician con fecha (descripción partida en varias
             # líneas) se anexan al movimiento anterior de la misma página
             n_cont = 0
             actual = None
             for line in (page.extract_text() or '').split('\n'):
-                if es_linea_movimiento(line):
+                if _RE_TABLA_CUENTA.match(line):
+                    if not en_cuenta:
+                        movimientos.clear()
+                        en_cuenta = True
+                    actual = None
+                elif es_linea_movimiento(line):
                     fecha, monto, linea = parse_linea_movimiento(line)
                     actual = {
                         "Fecha": fecha,

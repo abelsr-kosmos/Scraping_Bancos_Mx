@@ -15,7 +15,8 @@ import pytest
 def reconcilia(df, tolerancia=0.005):
     """Devuelve las filas (a partir de la segunda) cuyo saldo no cuadra."""
     esperado = df["saldo"].shift(1) + df["deposito"] - df["retiro"]
-    return df[(df["saldo"] - esperado).abs() > tolerancia].iloc[1:] if len(df) else df
+    # la primera fila queda fuera sola: no tiene saldo previo (NaN)
+    return df[(df["saldo"] - esperado).abs() > tolerancia]
 
 
 @pytest.fixture

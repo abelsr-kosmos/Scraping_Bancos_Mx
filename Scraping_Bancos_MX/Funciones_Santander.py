@@ -250,6 +250,10 @@ SALDO_ANTERIOR_PATTERN = re.compile(
     r"SALDO\s*FINAL\s*DEL\s*PERIODO\s*ANTERIOR\D{0,80}?(?P<saldo>\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
     flags=re.IGNORECASE,
 )
+SALDO_FINAL_PATTERN = re.compile(
+    r"SALDO\s*FINAL\s*DEL\s*PERIODO(?!\s*ANTERIOR)\W{0,20}(?P<saldo>\d{1,3}(?:[.,]\d{3})*[.,]\d{2})",
+    flags=re.IGNORECASE,
+)
 ABONO_PATTERN = re.compile(r"\b(ABONO|DEPOSITO|DEPOSITOI|CASHBACK)", flags=re.IGNORECASE)
 # Líneas que ya no son detalle del movimiento (pie de página, encabezado de la
 # siguiente hoja, totales, sello digital): al encontrar una se corta el detalle.
@@ -326,6 +330,20 @@ class ParserTransacciones:
         """Saldo de apertura impreso ('SALDO FINAL DEL PERIODO ANTERIOR: $1,037.11')."""
         m = SALDO_ANTERIOR_PATTERN.search(self.texto.replace('\n', ' '))
         return self._normalizar_monto(m.group('saldo')) if m else None
+
+    def saldos_finales(self) -> List[float]:
+        """Saldos de cierre impresos ('SALDO FINAL DEL PERIODO: $1,037.11'), uno por cuenta."""
+        return [self._normalizar_monto(m.group('saldo'))
+                for m in SALDO_FINAL_PATTERN.finditer(self.texto.replace('\n', ' '))]
+
+    def _saldo_confirmado(self, transacciones: List[Transaccion], i: int) -> bool:
+        """El saldo impreso del renglón `i` lleva al del siguiente (o al saldo final, si es
+        el último): está bien leído aunque no cuadre con el renglón anterior."""
+        saldo = transacciones[i].saldo
+        if i + 1 == len(transacciones):
+            return any(abs(saldo - final) < 0.005 for final in self.saldos_finales())
+        sig = transacciones[i + 1]
+        return sig.saldo is not None and abs(abs(sig.saldo - saldo) - sig.monto) < 0.005
 
     def parsear_grupo(self, grupo: str, first_movement: bool) -> Optional[Transaccion]:
         """Extrae los campos de un grupo de texto.
@@ -411,7 +429,7 @@ class ParserTransacciones:
 
         prev = self.saldo_anterior()
         registros = []
-        for t in transacciones:
+        for i, t in enumerate(transacciones):
             signo = None
             if t.saldo is not None and prev is not None:
                 if abs(prev + t.monto - t.saldo) < 0.005:
@@ -430,7 +448,14 @@ class ParserTransacciones:
                         if saldo is not None:
                             logger.warning("Saldo no cuadra en %s %s (previo=%s, monto=%s, saldo=%s)",
                                            t.fecha, t.folio, prev, t.monto, t.saldo)
-                        saldo = round(prev + signo * t.monto, 2)
+                        reconstruido = round(prev + signo * t.monto, 2)
+                        # Si el saldo impreso está confirmado, falta un movimiento antes de este
+                        # (o su monto se leyó mal). Se respeta para que el hueco quede a la vista
+                        # y no se arrastre al resto; reconstruirlo lo ocultaba. Un saldo que solo
+                        # difiere en el signo es un sobregiro: el render no trae el "-".
+                        if (saldo is None or abs(abs(reconstruido) - saldo) < 0.005
+                                or not self._saldo_confirmado(transacciones, i)):
+                            saldo = reconstruido
                 if saldo is None:
                     saldo = round((prev or 0.0) + signo * t.monto, 2)
             registros.append({
